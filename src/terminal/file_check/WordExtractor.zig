@@ -8,7 +8,8 @@ pub const Result = struct {
     word: []const u8,
     /// Start byte index in the original text (before cleanup).
     start: usize,
-    /// End byte index (exclusive) in the original text (before cleanup).
+    /// End byte index (exclusive) in the original text (after cleanup
+    /// adjustments such as trailing punctuation stripping).
     end: usize,
 };
 
@@ -75,8 +76,8 @@ fn extractQuoted(alloc: std.mem.Allocator, text: []const u8, offset: usize) ?Res
     const content = text[content_start..content_end];
     if (content.len == 0) return null;
 
-    const word = cleanup(alloc, content) orelse return null;
-    return .{ .word = word, .start = content_start, .end = content_end };
+    const cleaned = cleanup(alloc, content) orelse return null;
+    return .{ .word = cleaned.word, .start = content_start, .end = content_end - cleaned.bytes_stripped };
 }
 
 /// Scans outward from offset using the filename charset.
@@ -116,15 +117,22 @@ fn extractWord(alloc: std.mem.Allocator, text: []const u8, offset: usize) ?Resul
     const raw = text[left..right];
     if (raw.len == 0) return null;
 
-    const word = cleanup(alloc, raw) orelse return null;
-    return .{ .word = word, .start = left, .end = right };
+    const cleaned = cleanup(alloc, raw) orelse return null;
+    return .{ .word = cleaned.word, .start = left, .end = right - cleaned.bytes_stripped };
 }
+
+const CleanupResult = struct {
+    word: []const u8,
+    /// Number of bytes stripped from the end of the raw input
+    /// (trailing punctuation + line:col suffix).
+    bytes_stripped: usize,
+};
 
 /// Post-extraction cleanup:
 /// 1. Strip trailing punctuation (. , : ; ! ?)
 /// 2. Strip :line[:col] suffix
 /// 3. Replace `\ ` with ` ` (unescape spaces)
-fn cleanup(alloc: std.mem.Allocator, raw: []const u8) ?[]const u8 {
+fn cleanup(alloc: std.mem.Allocator, raw: []const u8) ?CleanupResult {
     // Step 1: Strip trailing punctuation
     var end = raw.len;
     while (end > 0) {
@@ -139,6 +147,8 @@ fn cleanup(alloc: std.mem.Allocator, raw: []const u8) ?[]const u8 {
     const after_strip = stripLineCol(raw[0..end]);
     if (after_strip.len == 0) return null;
 
+    const bytes_stripped = raw.len - after_strip.len;
+
     // Step 3: Unescape backslash-spaces
     var escaped_count: usize = 0;
     var i: usize = 0;
@@ -150,7 +160,8 @@ fn cleanup(alloc: std.mem.Allocator, raw: []const u8) ?[]const u8 {
     }
 
     if (escaped_count == 0) {
-        return alloc.dupe(u8, after_strip) catch return null;
+        const word = alloc.dupe(u8, after_strip) catch return null;
+        return .{ .word = word, .bytes_stripped = bytes_stripped };
     }
 
     const result = alloc.alloc(u8, after_strip.len - escaped_count) catch return null;
@@ -166,7 +177,7 @@ fn cleanup(alloc: std.mem.Allocator, raw: []const u8) ?[]const u8 {
             out += 1;
         }
     }
-    return result[0..out];
+    return .{ .word = result[0..out], .bytes_stripped = bytes_stripped };
 }
 
 /// Strips a trailing `:<digits>` suffix from a path.
@@ -222,6 +233,9 @@ test "extract with line:col suffix" {
     const r = extract(std.testing.allocator, "error in file.rb:42:10 here", 9) orelse unreachable;
     defer std.testing.allocator.free(r.word);
     try std.testing.expectEqualStrings("file.rb", r.word);
+    // end should be at "file.rb" boundary (index 16), not include ":42:10"
+    try std.testing.expectEqual(@as(usize, 9), r.start);
+    try std.testing.expectEqual(@as(usize, 16), r.end);
 }
 
 test "extract with line suffix only" {
@@ -234,6 +248,18 @@ test "extract trailing period stripped" {
     const r = extract(std.testing.allocator, "Check README.md. Done.", 6) orelse unreachable;
     defer std.testing.allocator.free(r.word);
     try std.testing.expectEqualStrings("README.md", r.word);
+    // end should exclude the trailing period (index 15 = 'R' at 6 + 9 chars)
+    try std.testing.expectEqual(@as(usize, 6), r.start);
+    try std.testing.expectEqual(@as(usize, 15), r.end);
+}
+
+test "extract trailing period at end of sentence" {
+    // Simulates: "committed at docs/plan.md." — bare filename (no slash) portion
+    const r = extract(std.testing.allocator, "committed at plan.md.", 13) orelse unreachable;
+    defer std.testing.allocator.free(r.word);
+    try std.testing.expectEqualStrings("plan.md", r.word);
+    try std.testing.expectEqual(@as(usize, 13), r.start);
+    try std.testing.expectEqual(@as(usize, 20), r.end); // excludes trailing '.'
 }
 
 test "extract backslash-escaped space" {

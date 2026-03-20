@@ -91,6 +91,7 @@ const rooted_or_relative_path_branch =
     dotted_path_lookahead ++
     path_chars ++ "+" ++
     dotted_path_space_segments ++
+    no_trailing_punctuation ++
     no_trailing_colon ++
     trailing_spaces_at_eol ++
     "|" ++
@@ -110,6 +111,7 @@ const bare_relative_path_branch =
     dotted_path_lookahead ++
     bare_relative_path_prefix ++
     path_chars ++ "+" ++
+    no_trailing_punctuation ++
     no_trailing_colon ++
     trailing_spaces_at_eol;
 
@@ -343,8 +345,8 @@ test "url regex" {
         },
         // File paths with spaces
         .{
-            .input = "./spaces-end.   ",
-            .expect = "./spaces-end.   ",
+            .input = "./spaces.end   ",
+            .expect = "./spaces.end   ",
         },
         .{
             .input = "./space middle",
@@ -479,6 +481,19 @@ test "url regex" {
         .{
             .input = "./Downloads: Operation not permitted",
             .expect = "./Downloads",
+        },
+        // trailing period at end of sentence should not be part of file paths
+        .{
+            .input = "committed at docs/plans/design.md. Please review.",
+            .expect = "docs/plans/design.md",
+        },
+        .{
+            .input = "see /tmp/notes.txt. Done.",
+            .expect = "/tmp/notes.txt",
+        },
+        .{
+            .input = "check ../config/app.yaml, thanks",
+            .expect = "../config/app.yaml",
         },
     };
 
