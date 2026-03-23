@@ -3325,6 +3325,32 @@ pub fn focusCallback(self: *Surface, focused: bool) !void {
         }
     }
 
+    // When losing focus, synthesize mouse button releases for any
+    // buttons that are currently pressed. Without this, if a user
+    // presses a mouse button in the terminal window and then focus
+    // switches away (Cmd+Tab, notification, etc.), the release event
+    // is delivered to the newly focused window instead. The terminal
+    // application never receives the release, leaving it with stuck
+    // mouse button state. This is particularly problematic for terminal
+    // multiplexers like Zellij that track press/release for selection.
+    if (!focused) mouse_release: {
+        const pos = self.rt_surface.getCursorPos() catch break :mouse_release;
+        self.renderer_state.mutex.lock();
+        defer self.renderer_state.mutex.unlock();
+        if (!self.isMouseReporting()) break :mouse_release;
+        for (&self.mouse.click_state, 0..) |*state, i| {
+            if (state.* == .press) {
+                self.mouseReport(
+                    @enumFromInt(i),
+                    .release,
+                    self.mouse.mods,
+                    pos,
+                );
+                state.* = .release;
+            }
+        }
+    }
+
     // Schedule render which also drains our mailbox
     try self.queueRender();
 
